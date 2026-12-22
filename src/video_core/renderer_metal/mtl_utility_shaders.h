@@ -642,6 +642,41 @@ fragment float depth_layout_fs(PresentVOut in [[stage_in]], texture2d<float> dep
 )";
 
 
+/// Appended only to the optional head-tracking presentation library.
+constexpr std::string_view HEAD_WARP = R"(
+struct HeadWarpUniforms {
+    float4 rect, color0x, colory_depth0, depthxy, params, flags;
+};
+float head_near(texture2d<float> depth, float2 p, constant HeadWarpUniforms& u) {
+    constexpr sampler point_sampler(filter::nearest, address::clamp_to_edge);
+    float2 uv = u.colory_depth0.zw + u.depthxy.xy * p.x + u.depthxy.zw * p.y;
+    float d = depth.sample(point_sampler, uv).r;
+    float near_value = u.flags.x > 0.5f ? d : (1.0f - d);
+    return saturate(near_value * u.params.z);
+}
+fragment float4 head_warp_fs(PresentVOut in [[stage_in]], texture2d<float> picture [[texture(0)]],
+                             texture2d<float> depth [[texture(1)]], sampler s [[sampler(0)]],
+                             constant HeadWarpUniforms& u [[buffer(2)]]) {
+    float2 p = saturate((in.position.xy - u.rect.xy) / u.rect.zw);
+    if (u.flags.y > 0.5f) {
+        float d = head_near(depth, p, u);
+        return float4(d, d, d, 1.0f);
+    }
+    // Inverse image-space reprojection, not a new game-camera render. Taper at the screen edge
+    // so sampling stays within the game's picture. Two estimates reduce the warp mismatch.
+    float2 edge = min(p, 1.0f - p);
+    float taper = smoothstep(0.0f, 0.075f, min(edge.x, edge.y));
+    float2 shift = u.params.xy * taper;
+    float n = head_near(depth, p, u);
+    float2 q = saturate(p + shift * n);
+    float n2 = head_near(depth, q, u);
+    // At a depth discontinuity limit the displacement rather than inventing hidden geometry.
+    q = saturate(p + shift * mix(n, n2, 0.5f));
+    float2 uv = u.color0x.xy + u.color0x.zw * q.x + u.colory_depth0.xy * q.y;
+    return float4(picture.sample(s, uv).rgb, 1.0f);
+}
+)";
+
 /// Appended to PRESENT and the user's post-processing shader (which defines post_effect).
 constexpr std::string_view PRESENT_POST_WRAPPER = R"(
 fragment float4 present_post_fs(PresentVOut in [[stage_in]], texture2d<float> screen [[texture(0)]],

@@ -494,6 +494,15 @@ const char* ThermalStateName() {
     LOG_INFO(Frontend, "{}", message.UTF8String ?: "");
 }
 
++ (void)setHeadTracking:(BOOL)enabled x:(float)x y:(float)y gain:(float)gain
+              debugDepth:(BOOL)debugDepth {
+    Metal::SetHeadTracking(enabled, x, y, gain, debugDepth);
+}
+
++ (NSInteger)headTrackingStatus {
+    return Metal::HeadTrackingStatus();
+}
+
 + (void)setFrameGenerator:(id<AZFrameGenerating>)generator {
     if (generator == nil) {
         Metal::SetFrameGeneratorHooks({});

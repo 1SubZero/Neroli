@@ -283,6 +283,22 @@ std::atomic<int> g_sharp_pixels{0};
 std::atomic<int> g_sharpness{0};
 /// When MetalFX frame interpolation last asked for the game's depth (FrameGenerationDepthInUse).
 std::atomic<double> g_depth_asked_at{-10.0};
+struct HeadTrackingState {
+    bool enabled = false;
+    bool debug_depth = false;
+    float x = 0.0f, y = 0.0f, gain = 4.0f;
+    double updated = 0.0;
+};
+std::mutex g_head_mutex;
+HeadTrackingState g_head;
+std::atomic<bool> g_head_enabled{false};
+std::atomic<int> g_head_status{0};
+// Six float4 groups: layout rect, color UV origin/X, color Y/depth origin,
+// depth X/Y, then shift, gain and reverse/debug flags. Keep matching MSL layout.
+struct HeadWarpUniforms {
+    std::array<float, 4> rect, color0x, colory_depth0, depthxy, params, flags;
+};
+static_assert(sizeof(HeadWarpUniforms) == 96);
 std::atomic<int> g_sharpen_method{0};
 std::atomic<int> g_scale_filter{0};
 std::atomic<int> g_grid_strength{0};
@@ -509,6 +525,8 @@ private:
                           const Common::Rectangle<u32>& bottom_screen);
     void DrawSingleScreen(id<MTLRenderCommandEncoder> encoder, u32 screen_id, float x, float y,
                           float w, float h, Layout::DisplayOrientation orientation);
+    bool DrawHeadWarp(id<MTLRenderCommandEncoder> encoder, u32 screen_id, float x, float y,
+                      float w, float h, Layout::DisplayOrientation orientation);
     void DrawSingleScreenStereo(id<MTLRenderCommandEncoder> encoder, u32 screen_id_l,
                                 u32 screen_id_r, float x, float y, float w, float h,
                                 Layout::DisplayOrientation orientation);
@@ -564,6 +582,7 @@ private:
     bool second_layer_dirty{true};
 
     id<MTLRenderPipelineState> present_pipeline = nil;
+    id<MTLRenderPipelineState> head_warp_pipeline = nil;
     /// Draws a screen's depth buffer into the depth input of MetalFX frame interpolation.
     id<MTLRenderPipelineState> depth_layout_pipeline = nil;
     /// The same into a half precision depth input (fx_depth R16Float, when MetalFX takes it).
@@ -910,6 +929,36 @@ void RendererMetal::CompilePresentPipelines() {
         return pipeline;
     };
     present_pipeline = make_pipeline(MTLPixelFormatBGRA8Unorm);
+    // Isolate the experimental shader from the normal presentation library. A shader failure
+    // must not prevent the original emulator from starting.
+    {
+        const std::string source = std::string(Shaders::PRESENT) + std::string(Shaders::HEAD_WARP);
+        NSError* head_error = nil;
+        id<MTLLibrary> head_library = [device newLibraryWithSource:ToNSString(source)
+                                                          options:[MTLCompileOptions new]
+                                                            error:&head_error];
+        if (head_library != nil) {
+            MTLRenderPipelineDescriptor* desc = [MTLRenderPipelineDescriptor new];
+            desc.vertexFunction = [head_library newFunctionWithName:@"present_vs"];
+            desc.fragmentFunction = [head_library newFunctionWithName:@"head_warp_fs"];
+            auto* color = desc.colorAttachments[0];
+            color.pixelFormat = MTLPixelFormatBGRA8Unorm;
+            color.blendingEnabled = YES;
+            color.rgbBlendOperation = MTLBlendOperationAdd;
+            color.alphaBlendOperation = MTLBlendOperationAdd;
+            color.sourceRGBBlendFactor = MTLBlendFactorBlendAlpha;
+            color.destinationRGBBlendFactor = MTLBlendFactorOneMinusBlendAlpha;
+            color.sourceAlphaBlendFactor = MTLBlendFactorOne;
+            color.destinationAlphaBlendFactor = MTLBlendFactorZero;
+            if (desc.vertexFunction != nil && desc.fragmentFunction != nil) {
+                head_warp_pipeline = [device newRenderPipelineStateWithDescriptor:desc error:&head_error];
+            }
+        }
+        if (head_warp_pipeline == nil) {
+            LOG_WARNING(Render, "TrueDepth shader unavailable: {}", head_error ?
+                        head_error.localizedDescription.UTF8String : "missing shader");
+        }
+    }
     {
         // Like the present pipeline, but blended by the alpha the shader gives each pixel.
         MTLRenderPipelineDescriptor* desc = [MTLRenderPipelineDescriptor new];
@@ -1533,6 +1582,78 @@ void RendererMetal::DrawUpscaled(id<MTLRenderCommandEncoder> encoder, const Upsc
 
 #endif // AZAHAR_HAS_METALFX
 
+bool RendererMetal::DrawHeadWarp(id<MTLRenderCommandEncoder> encoder, u32 screen_id, float x,
+                                 float y, float w, float h,
+                                 Layout::DisplayOrientation orientation) {
+    if (!HeadTrackingDepthRequested() || encoder == nil) {
+        return false;
+    }
+    const auto& opts = GetQualityOptions();
+    if (opts.frame_generation != 0 || opts.temporal_aa || opts.temporal_jitter || opts.motion_view ||
+        g_upscaler_mode.load(std::memory_order_relaxed) != static_cast<int>(UpscalerMode::Off) ||
+        custom_post_pipeline != nil) {
+        g_head_status.store(2, std::memory_order_relaxed);
+        return false;
+    }
+    if (head_warp_pipeline == nil) {
+        g_head_status.store(3, std::memory_order_relaxed);
+        return false;
+    }
+    if (screen_id >= 2 || use_fill[screen_id] || w <= 0 || h <= 0) {
+        g_head_status.store(0, std::memory_order_relaxed);
+        return false;
+    }
+    const auto& screen = screen_infos[screen_id];
+    // Prefer the rasterizer's R32Float depth snapshots. Do not bind a native depth/stencil
+    // attachment as a color texture to the experimental fragment function.
+    if (screen.depth == nil || screen.texture == nil ||
+        (screen.depth.pixelFormat != MTLPixelFormatR32Float &&
+         screen.depth.pixelFormat != MTLPixelFormatR16Float)) {
+        g_head_status.store(0, std::memory_order_relaxed);
+        return false;
+    }
+    std::array<ScreenRectVertex, 4> c, d;
+    if (!MakeScreenVertices(c, screen.texcoords, x, y, w, h, orientation) ||
+        !MakeScreenVertices(d, screen.depth_texcoords, x, y, w, h, orientation)) {
+        g_head_status.store(0, std::memory_order_relaxed);
+        return false;
+    }
+    HeadTrackingState head;
+    {
+        std::lock_guard lock(g_head_mutex);
+        head = g_head;
+    }
+    if (!head.enabled) {
+        return false;
+    }
+    g_head_status.store(1, std::memory_order_relaxed);
+    // Do not use stale face positions when the camera is blocked or interrupted.
+    if (CACurrentMediaTime() - head.updated > 0.35) {
+        head.x = head.y = 0.0f;
+    }
+    if (!head.debug_depth && std::abs(head.x) + std::abs(head.y) < 0.0001f) {
+        return false; // At the calibration point, preserve all original picture filters.
+    }
+    const auto& c0 = c[0].tex_coord; const auto& c1 = c[1].tex_coord;
+    const auto& c2 = c[2].tex_coord; const auto& d0 = d[0].tex_coord;
+    const auto& d1 = d[1].tex_coord; const auto& d2 = d[2].tex_coord;
+    const HeadWarpUniforms warp{
+        {x, y, w, h},
+        {c0[0], c0[1], c1[0]-c0[0], c1[1]-c0[1]},
+        {c2[0]-c0[0], c2[1]-c0[1], d0[0], d0[1]},
+        {d1[0]-d0[0], d1[1]-d0[1], d2[0]-d0[0], d2[1]-d0[1]},
+        {head.x, head.y, head.gain, 0.0f},
+        {screen.depth_reversed ? 1.0f : 0.0f, head.debug_depth ? 1.0f : 0.0f, 0, 0},
+    };
+    const PresentUniforms uniforms{.o_resolution = o_resolution};
+    [encoder setRenderPipelineState:head_warp_pipeline];
+    [encoder setFragmentTexture:screen.depth atIndex:1];
+    [encoder setFragmentBytes:&warp length:sizeof(warp) atIndex:2];
+    DrawQuad(encoder, c, screen.texture, uniforms);
+    [encoder setRenderPipelineState:present_pipeline];
+    return true;
+}
+
 void RendererMetal::DrawTopScreen(id<MTLRenderCommandEncoder> encoder,
                                   const Layout::FramebufferLayout& layout,
                                   const Common::Rectangle<u32>& top_screen) {
@@ -1548,6 +1669,10 @@ void RendererMetal::DrawTopScreen(id<MTLRenderCommandEncoder> encoder,
 
     const auto orientation = layout.is_rotated ? Layout::DisplayOrientation::Landscape
                                                : Layout::DisplayOrientation::Portrait;
+    if (encoder != nil && HeadTrackingDepthRequested() &&
+        layout.render_3d_mode != Settings::StereoRenderOption::Off) {
+        g_head_status.store(2, std::memory_order_relaxed);
+    }
     switch (layout.render_3d_mode) {
     case Settings::StereoRenderOption::SideBySide:
         DrawSingleScreen(encoder, leftside, left / 2, top, width / 2, height, orientation);
@@ -1577,7 +1702,9 @@ void RendererMetal::DrawTopScreen(id<MTLRenderCommandEncoder> encoder,
         const int eye = layout.render_3d_mode == Settings::StereoRenderOption::Off
                             ? static_cast<int>(Settings::values.mono_render_option.GetValue())
                             : leftside;
-        DrawSingleScreen(encoder, eye, left, top, width, height, orientation);
+        if (!DrawHeadWarp(encoder, eye, left, top, width, height, orientation)) {
+            DrawSingleScreen(encoder, eye, left, top, width, height, orientation);
+        }
         break;
     }
     }
@@ -5211,6 +5338,29 @@ std::chrono::steady_clock::time_point SnapDeadlineToDisplay(
         anchor + std::round((wanted - anchor - wake_after) / period) * period + wake_after;
     return now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                      std::chrono::duration<double>(snapped - now_media));
+}
+
+void SetHeadTracking(bool enabled, float x, float y, float gain, bool debug_depth) {
+    std::lock_guard lock(g_head_mutex);
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(gain)) {
+        x = y = 0.0f;
+        gain = 4.0f;
+    }
+    g_head = {enabled, debug_depth, std::clamp(x, -0.075f, 0.075f),
+              std::clamp(y, -0.075f, 0.075f), std::clamp(gain, 0.25f, 24.0f),
+              CACurrentMediaTime()};
+    g_head_enabled.store(enabled, std::memory_order_release);
+    if (!enabled) {
+        g_head_status.store(0, std::memory_order_relaxed);
+    }
+}
+
+bool HeadTrackingDepthRequested() {
+    return g_head_enabled.load(std::memory_order_acquire);
+}
+
+int HeadTrackingStatus() {
+    return g_head_status.load(std::memory_order_relaxed);
 }
 
 bool FrameGenerationDepthInUse() {

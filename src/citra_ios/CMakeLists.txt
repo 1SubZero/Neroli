@@ -8,7 +8,7 @@ endif()
 enable_language(Swift)
 
 set(AZAHAR_IOS_DEPLOYMENT_TARGET "16.0")
-set(AZAHAR_IOS_BUNDLE_ID "org.jmillz269.neroli" CACHE STRING "Bundle identifier of the iOS app")
+set(AZAHAR_IOS_BUNDLE_ID "org.1subzero.neroli.truedepth" CACHE STRING "Bundle identifier of the iOS app")
 # The increased memory limit entitlement needs a paid developer account (or a sideloading tool
 # that preserves it). Disable it to sign with a free account from Xcode.
 option(AZAHAR_IOS_ENTITLEMENTS "Request the increased memory limit entitlements" ON)
@@ -97,6 +97,7 @@ set(APP_SWIFT_SOURCES
     App/Core/BundleMaker.swift
     App/Core/ZipArchive.swift
     App/Core/GameSettings.swift
+    App/Core/HeadTracking.swift
     App/Core/GameLibrary.swift
     App/Core/GameStats.swift
     App/Core/LayoutPresets.swift
@@ -241,7 +242,7 @@ if (AZAHAR_IOS_JIT_HELPER)
     add_dependencies(azahar_ios azahar_jit_helper)
 endif()
 
-target_link_libraries(azahar_ios PRIVATE azahar_ios_bridge "-lc++")
+target_link_libraries(azahar_ios PRIVATE azahar_ios_bridge "-lc++" "-framework ARKit" "-framework AVFoundation")
 
 # ---------------------------------------------------------------------------------------------
 # Licenses.txt: the license of Azahar and of every third-party component built into the app,

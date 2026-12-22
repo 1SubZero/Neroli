@@ -5,7 +5,7 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Neroli</string>
+    <string>Neroli 3D Lab</string>
     <key>CFBundleIconFiles</key>
     <array>
         <string>AppIcon60x60</string>
@@ -121,7 +121,7 @@
     <key>NSLocalNetworkUsageDescription</key>
     <string>The local network is used to stream games and system files from a 3DS running Artic.</string>
     <key>NSCameraUsageDescription</key>
-    <string>The camera is used to emulate the 3DS cameras.</string>
+    <string>The camera is used for optional local head tracking and to emulate the 3DS cameras.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

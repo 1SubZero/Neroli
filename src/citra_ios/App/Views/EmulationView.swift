@@ -12,6 +12,8 @@ struct EmulationView: View {
     @EnvironmentObject private var controllerLayout: ControllerLayoutStore
     @Environment(\.scenePhase) private var scenePhase
 
+    @StateObject private var headTracking = HeadTracking()
+    @State private var showingHeadTracking = false
     @State private var showingMenu = false
     @State private var confirmingRestart = false
     @State private var controllerVisible = true
@@ -69,6 +71,9 @@ struct EmulationView: View {
 
     private var presented: some View {
         observed
+        .sheet(isPresented: $showingHeadTracking) {
+            HeadTrackingSettings(tracking: headTracking)
+        }
         .sheet(isPresented: $showingSaveStates) {
             SaveStatesView(mode: .save)
         }
@@ -143,11 +148,13 @@ struct EmulationView: View {
         .onChange(of: scenePhase) { phase in
             switch phase {
             case .background, .inactive:
+                headTracking.suspend()
                 if !session.isPaused {
                     session.togglePause()
                     pausedForBackground = true
                 }
             case .active:
+                headTracking.resume()
                 if pausedForBackground && session.isPaused {
                     session.togglePause()
                 }
@@ -298,6 +305,7 @@ struct EmulationView: View {
             RefreshRateController.shared.apply(effectiveRefreshRate)
         }
         .onDisappear {
+            headTracking.stop()
             controllerLayout.activate(gameID: nil)
             RefreshRateController.shared.apply(.automatic)
         }
@@ -361,6 +369,9 @@ extension EmulationView {
         add("cheats", "Cheats", "wand.and.stars") { showingCheats = true }
         add("screenshot", "Screenshot", "camera") { session.takeScreenshot() }
         add("gameSettings", "Game Settings", "slider.horizontal.3") { showingGameSettings = true }
+        add("trueDepth3D", "TrueDepth 3D Lab", "faceid", isOn: headTracking.enabled) {
+            showingHeadTracking = true
+        }
         add("controller", controllerShown ? "Hide Controller" : "Show Controller",
             "gamecontroller") {
             if controllerShown {
@@ -403,7 +414,7 @@ extension EmulationView {
     /// multiplayer room is not part of it: the others in the room keep playing.
     fileprivate var menuVisible: Bool {
         showingMenu || showingSaveStates || showingLoadStates || showingCheats || showingAmiibo
-            || showingMovies || showingGameSettings || editingLayout || confirmingRestart
+            || showingMovies || showingGameSettings || showingHeadTracking || editingLayout || confirmingRestart
     }
 
     /// Pauses the game while the menu is up and runs it again when it is gone.

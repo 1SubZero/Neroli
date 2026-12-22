@@ -259,6 +259,11 @@ typedef NS_ENUM(NSInteger, AZCompressStatus) {
 /// Writes a line from the app into the emulator log (the log file users can share).
 + (void)logMessage:(NSString*)message NS_SWIFT_NAME(log(_:));
 
+/// Experimental depth-dependent head-tracked presentation. x and y are normalized screen shifts.
++ (void)setHeadTracking:(BOOL)enabled x:(float)x y:(float)y gain:(float)gain
+              debugDepth:(BOOL)debugDepth NS_SWIFT_NAME(setHeadTracking(_:x:y:gain:debugDepth:));
++ (NSInteger)headTrackingStatus;
+
 /// Fractions (see AZConfiguration.customLayoutLandscape) of the layout used when none was set,
 /// for a screen of the given shape.
 + (NSArray<NSNumber*>*)defaultCustomLayoutForSize:(CGSize)size

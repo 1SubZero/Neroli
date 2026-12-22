@@ -2193,7 +2193,8 @@ bool SameAspect(u64 width_a, u64 height_a, u64 width_b, u64 height_b) {
 } // Anonymous namespace
 
 bool RasterizerMetal::SnapshotsWanted() const {
-    return (GetQualityOptions().frame_generation_depth && FrameGenerationDepthInUse()) ||
+    return HeadTrackingDepthRequested() ||
+           (GetQualityOptions().frame_generation_depth && FrameGenerationDepthInUse()) ||
            GetQualityOptions().game_motion;
 }
 

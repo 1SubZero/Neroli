@@ -262,6 +262,13 @@ const QualityOptions& GetQualityOptions();
 /// also while frame generation is off or made by VideoToolbox).
 bool FrameGenerationDepthInUse();
 
+// Experimental head-tracked presentation; updated from the iOS UI thread.
+void SetHeadTracking(bool enabled, float x, float y, float gain, bool debug_depth);
+bool HeadTrackingDepthRequested();
+// 0 = waiting for a top-screen depth texture; 1 = ready; 2 = incompatible settings;
+// 3 = shader unavailable. The UI polls this diagnostic.
+int HeadTrackingStatus();
+
 /// Averages per presented frame since the previous call.
 struct FrameStats {
     double gpu_ms = 0.0;   ///< GPU time

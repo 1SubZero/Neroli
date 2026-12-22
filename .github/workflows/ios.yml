@@ -55,7 +55,9 @@ jobs:
 
   msl-validation:
     # Compiles every Metal shader the renderer can generate with Apple's offline compiler.
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.symbolicate_run_id == '' }}
+    # The isolated TrueDepth smoke-test branch uses one runner instead of two. The full
+    # upstream validation remains enabled on every other branch.
+    if: ${{ github.ref_name != 'truedepth-v01' && (github.event_name != 'workflow_dispatch' || inputs.symbolicate_run_id == '') }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
@@ -82,8 +84,10 @@ jobs:
         run: ./.ci/ios-validate-msl.sh msl_out
 
   ios:
-    runs-on: macos-latest
+    # Intel can cross-compile the arm64 iOS target; this is a capacity workaround, not a guarantee.
+    runs-on: ${{ github.ref_name == 'truedepth-v01' && 'macos-26-intel' || 'macos-latest' }}
     needs: msl-validation
+    if: ${{ always() && !cancelled() && (needs.msl-validation.result == 'success' || (github.ref_name == 'truedepth-v01' && needs.msl-validation.result == 'skipped')) && (github.event_name != 'workflow_dispatch' || inputs.symbolicate_run_id == '') }}
     permissions:
       contents: write # to attach the IPA to the release of a tag
     env:
@@ -97,6 +101,18 @@ jobs:
         run: |
           sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)"
           xcodebuild -version
+      - name: Check experimental head warp shader (non-blocking)
+        if: ${{ github.ref_name == 'truedepth-v01' }}
+        continue-on-error: true
+        run: |
+          python3 - <<'PYTHON'
+          import re
+          from pathlib import Path
+          src = Path('src/video_core/renderer_metal/mtl_utility_shaders.h').read_text()
+          parts = [re.search(r'constexpr std::string_view ' + n + r' = R"\((.*?)\)";', src, re.S).group(1) for n in ('PRESENT', 'HEAD_WARP')]
+          Path('/tmp/neroli-head-warp.metal').write_text('\n'.join(parts))
+          PYTHON
+          xcrun -sdk iphoneos metal -std=ios-metal2.4 -c /tmp/neroli-head-warp.metal -o /tmp/neroli-head-warp.air
       # The library of the built-in JIT helper. A failure is reported but does not stop the build:
       # the app is then built with a helper that says the library is missing.
       - name: Build the idevice library (JIT helper)
