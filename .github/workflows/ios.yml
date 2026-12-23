@@ -93,10 +93,27 @@ jobs:
     env:
       BUILD_DIR: build/ios
     steps:
+      - 
       - uses: actions/checkout@v6
+        timeout-minutes: 5
         with:
-          submodules: recursive
+          submodules: false
           fetch-depth: 0
+
+      - name: Download dependencies
+        timeout-minutes: 30
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1024"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          git submodule sync --recursive
+          for attempt in 1 2 3; do
+            git submodule update --init --recursive --depth 1 --jobs 6 --progress && exit 0
+            sleep 5
+          done
+          exit 1
+
       - name: Select Xcode
         run: |
           sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)"
