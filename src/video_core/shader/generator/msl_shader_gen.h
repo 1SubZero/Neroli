@@ -195,8 +195,12 @@ struct VSDepthData {
     /// shader writes leaves it out (the vertex shader shifts motion_before by as much).
     float jitter_x;
     float jitter_y;
+    float head_x; // clip-space shear coefficient (native framebuffer axes)
+    float head_y;
+    float head_convergence; // 1 + PICA z/w at the screen plane
+    float head_pad;
 };
-static_assert(sizeof(VSDepthData) == 24, "VSDepthData must match VSDepth in the generated MSL");
+static_assert(sizeof(VSDepthData) == 40, "VSDepthData must match VSDepth in the generated MSL");
 
 /**
  * Where the hardware vertex shader finds one PICA vertex shader input register. The vertex data is

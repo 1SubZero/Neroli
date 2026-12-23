@@ -442,7 +442,10 @@ void RasterizerMetal::UploadHardwareVertices(HardwareDraw& draw) {
 
 bool RasterizerMetal::Draw(HardwareDraw* hw_draw) {
     MICROPROFILE_SCOPE(Metal_Drawing);
-    draws_this_frame++;
+    if (draws_this_frame++ == 0) {
+        head_projection = GetHeadProjection();
+        head_projection_reported = false;
+    }
     SyncDrawUniforms();
 
     const auto& output_merger = regs.framebuffer.output_merger;
@@ -1378,6 +1381,37 @@ bool RasterizerMetal::Draw(HardwareDraw* hw_draw) {
     if (jittered) {
         jitter_viewport = {half_width * 2.0f, half_height * 2.0f};
     }
+    // Conservative first geometry pass: restrict to full native top-screen viewports,
+    // including the common rotated 240x400 PICA layout. Shadow passes, 320x240
+    // bottom-screen passes, small offscreen passes, and depth-free HUDs stay untouched.
+    // Some titles use custom-sized/offscreen render targets; those need a separate profile.
+    float head_x = 0.0f;
+    float head_y = 0.0f;
+    const u32 scale = std::max(framebuffer->Scale(), 1u);
+    const bool rotated_top = viewport.width == static_cast<s32>(240u * scale) &&
+                             viewport.height == static_cast<s32>(400u * scale);
+    const bool direct_top = viewport.width == static_cast<s32>(400u * scale) &&
+                            viewport.height == static_cast<s32>(240u * scale);
+    using HeadCompare = Pica::FramebufferRegs::CompareFunc;
+    const auto head_compare = output_merger.depth_test_func.Value();
+    const bool geometry_draw = head_projection[2] > 0.0f && has_depth && !shadow_rendering &&
+        !overlay_draw && output_merger.depth_test_enable != 0 &&
+        head_compare != HeadCompare::Always && head_compare != HeadCompare::Never &&
+        (rotated_top || direct_top) && placements.size() == 1 && !motion_pass && !jittered;
+    if (geometry_draw) {
+        // Limit the COEFFICIENT, not individual vertex movement: the projection remains
+        // linear in homogeneous coordinates and does not bend the edges of triangles.
+        const float x = std::clamp(head_projection[0] * head_projection[2], -8.0f, 8.0f);
+        const float y = std::clamp(head_projection[1] * head_projection[2], -8.0f, 8.0f);
+        // In the rotated native target, screen X follows texture Y and screen Y texture X.
+        // Presentation flips may differ by title; the UI has invert/swap controls.
+        head_x = rotated_top ? y : -x;
+        head_y = rotated_top ? x : y;
+        if (!head_projection_reported) {
+            ReportHeadProjectionDraw();
+            head_projection_reported = true;
+        }
+    }
     const MSL::VSDepthData depth_data{
         .scale = depth_in_vs ? fs_data.depth_scale : 0.0f,
         .offset = depth_in_vs ? fs_data.depth_offset : 0.0f,
@@ -1385,6 +1419,10 @@ bool RasterizerMetal::Draw(HardwareDraw* hw_draw) {
         .w_buffer = conservative_depth ? 1u : 0u,
         .jitter_x = jittered ? draw_jitter[0] / half_width : 0.0f,
         .jitter_y = jittered ? -draw_jitter[1] / half_height : 0.0f,
+        .head_x = head_x,
+        .head_y = head_y,
+        .head_convergence = head_projection[3],
+        .head_pad = 0.0f,
     };
     if (!cache.depth_valid || cache.depth.enabled != depth_data.enabled) {
         [encoder setDepthClipMode:depth_in_vs ? MTLDepthClipModeClamp : MTLDepthClipModeClip];

@@ -495,8 +495,8 @@ const char* ThermalStateName() {
 }
 
 + (void)setHeadTracking:(BOOL)enabled x:(float)x y:(float)y gain:(float)gain
-              debugDepth:(BOOL)debugDepth {
-    Metal::SetHeadTracking(enabled, x, y, gain, debugDepth);
+              debugDepth:(BOOL)debugDepth geometry:(BOOL)geometry convergence:(float)convergence {
+    Metal::SetHeadTracking(enabled, x, y, gain, debugDepth, geometry, convergence);
 }
 
 + (NSInteger)headTrackingStatus {

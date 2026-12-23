@@ -323,6 +323,8 @@ private:
     /// Draws since the last EndOverlayFrame: the screens are shown at every refresh of the 3DS
     /// (60 times a second), a game at 30 FPS draws a new frame at every other one.
     u32 draws_this_frame = 0;
+    std::array<float, 4> head_projection{};
+    bool head_projection_reported = false;
 
     // The game's motion vectors (QualityOptions::game_motion), software vertex path.
     /// The motion texture of a color buffer (RG16Float, its size), cleared once a frame.

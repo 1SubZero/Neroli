@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <functional>
 
@@ -263,10 +264,15 @@ const QualityOptions& GetQualityOptions();
 bool FrameGenerationDepthInUse();
 
 // Experimental head-tracked presentation; updated from the iOS UI thread.
-void SetHeadTracking(bool enabled, float x, float y, float gain, bool debug_depth);
+void SetHeadTracking(bool enabled, float x, float y, float gain, bool debug_depth,
+                     bool geometry, float convergence);
+// x/y screen-relative pose, gain (>0 when active), convergence in raw PICA clip depth.
+// Sample once per emulated frame, not per vertex or per draw.
+std::array<float, 4> GetHeadProjection();
+void ReportHeadProjectionDraw();
 bool HeadTrackingDepthRequested();
 // 0 = waiting for a top-screen depth texture; 1 = ready; 2 = incompatible settings;
-// 3 = shader unavailable. The UI polls this diagnostic.
+// 3 = shader unavailable; 4 = geometry pass seen; 5 = waiting for geometry. The UI polls this.
 int HeadTrackingStatus();
 
 /// Averages per presented frame since the previous call.

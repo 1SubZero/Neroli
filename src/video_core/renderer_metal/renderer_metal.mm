@@ -288,10 +288,13 @@ struct HeadTrackingState {
     bool debug_depth = false;
     float x = 0.0f, y = 0.0f, gain = 4.0f;
     double updated = 0.0;
+    bool geometry = false;
+    float convergence = 0.025f;
 };
 std::mutex g_head_mutex;
 HeadTrackingState g_head;
-std::atomic<bool> g_head_enabled{false};
+std::atomic<bool> g_head_depth_requested{false};
+std::atomic<double> g_head_geometry_draw_at{-10.0};
 std::atomic<int> g_head_status{0};
 // Six float4 groups: layout rect, color UV origin/X, color Y/depth origin,
 // depth X/Y, then shift, gain and reverse/debug flags. Keep matching MSL layout.
@@ -5343,23 +5346,65 @@ std::chrono::steady_clock::time_point SnapDeadlineToDisplay(
                      std::chrono::duration<double>(snapped - now_media));
 }
 
-void SetHeadTracking(bool enabled, float x, float y, float gain, bool debug_depth) {
+void SetHeadTracking(bool enabled, float x, float y, float gain, bool debug_depth,
+                     bool geometry, float convergence) {
     std::lock_guard lock(g_head_mutex);
-    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(gain)) {
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(gain) ||
+        !std::isfinite(convergence)) {
         x = y = 0.0f;
         gain = 4.0f;
+        convergence = 0.025f;
     }
-    g_head = {enabled, debug_depth, std::clamp(x, -0.075f, 0.075f),
-              std::clamp(y, -0.075f, 0.075f), std::clamp(gain, 0.25f, 12.0f),
-              CACurrentMediaTime()};
-    g_head_enabled.store(enabled, std::memory_order_release);
-    if (!enabled) {
-        g_head_status.store(0, std::memory_order_relaxed);
+    const bool geometry_active = enabled && geometry && !debug_depth;
+    const bool was_geometry = g_head.enabled && g_head.geometry && !g_head.debug_depth;
+    const float bound = geometry_active ? 0.30f : 0.075f;
+    g_head = {enabled, debug_depth, std::clamp(x, -bound, bound),
+              std::clamp(y, -bound, bound), std::clamp(gain, 0.25f, 200.0f),
+              CACurrentMediaTime(), geometry, std::clamp(convergence, 0.0f, 1.0f)};
+    g_head_depth_requested.store(enabled && !geometry_active, std::memory_order_release);
+    if (!enabled || geometry_active != was_geometry) {
+        g_head_geometry_draw_at.store(-10.0, std::memory_order_relaxed);
+        g_head_status.store(geometry_active ? 5 : 0, std::memory_order_relaxed);
     }
 }
 
 bool HeadTrackingDepthRequested() {
-    return g_head_enabled.load(std::memory_order_acquire);
+    // Only the legacy image warp and diagnostic need to snapshot the depth texture.
+    return g_head_depth_requested.load(std::memory_order_acquire);
+}
+
+std::array<float, 4> GetHeadProjection() {
+    HeadTrackingState head;
+    {
+        std::lock_guard lock(g_head_mutex);
+        head = g_head;
+    }
+    if (!head.enabled || !head.geometry || head.debug_depth) {
+        return {};
+    }
+    const auto& opts = GetQualityOptions();
+    if (Settings::values.render_3d.GetValue() != Settings::StereoRenderOption::Off ||
+        opts.frame_generation != 0 || opts.temporal_aa || opts.temporal_jitter ||
+        opts.motion_view || opts.game_motion ||
+        g_upscaler_mode.load(std::memory_order_relaxed) != static_cast<int>(UpscalerMode::Off)) {
+        g_head_status.store(2, std::memory_order_relaxed);
+        return {};
+    }
+    const double now = CACurrentMediaTime();
+    if (now - g_head_geometry_draw_at.load(std::memory_order_relaxed) > 0.75) {
+        g_head_status.store(5, std::memory_order_relaxed);
+    }
+    if (now - head.updated > 0.35) {
+        return {}; // Never reuse stale camera movement.
+    }
+    return {head.x, head.y, head.gain, head.convergence};
+}
+
+void ReportHeadProjectionDraw() {
+    g_head_geometry_draw_at.store(CACurrentMediaTime(), std::memory_order_relaxed);
+    if (g_head_status.exchange(4, std::memory_order_relaxed) != 4) {
+        LOG_INFO(Render, "TrueDepth V0.3: compatible geometry draw detected");
+    }
 }
 
 int HeadTrackingStatus() {

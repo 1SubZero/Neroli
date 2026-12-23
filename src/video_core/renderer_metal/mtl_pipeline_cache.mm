@@ -38,7 +38,7 @@ namespace {
 
 /// Disk cache file layout: a CacheHeader followed by records (RecordHeader + payload).
 constexpr u32 CACHE_MAGIC = 0x434C544D; // "MTLC"
-constexpr u32 CACHE_VERSION = 5; // 2: vertex shaders take VSDepth, 3: hardware scissor, 4: jitter,
+constexpr u32 CACHE_VERSION = 6; // 2: vertex shaders take VSDepth, 3: hardware scissor, 4: jitter,
                                   // 5: normalized FS configs, TEV and LUT scales as uniforms
 
 struct CacheHeader {

@@ -75,7 +75,22 @@ struct VSDepth {
     uint enabled;
     uint w_buffer; // VSDepthData::w_buffer
     float2 jitter; // VSDepthData::jitter_x, jitter_y
+    float2 head_shift;
+    float head_convergence;
+    float head_pad;
 };
+
+// For a standard perspective camera, PICA z/w = A + B/w. This homogeneous
+// shear is a constant lateral camera displacement plus an off-axis frustum
+// shift. It is applied to the actual triangles BEFORE clipping/rasterization.
+// It leaves z and w intact, so the game's depth test and interpolation work.
+static float2 HeadProjectionOffset(constant VSDepth& d, float4 p) {
+    if (all(d.head_shift == float2(0.0f))) { return float2(0.0f); }
+    // Common orthographic HUD vertices have w=1; the draw-level filter also
+    // excludes non-depth-tested overlays and other screen-sized passes.
+    if (abs(p.w - 1.0f) < 0.0001f) { return float2(0.0f); }
+    return d.head_shift * (p.z + (1.0f - d.head_convergence) * p.w);
+}
 
 struct VSUniforms {
     uint enable_clip1;
@@ -2341,6 +2356,7 @@ vertex VSOutput {}(VSInput in [[stage_in]], constant VSUniforms& vs [[buffer({})
         }}
     }}
     out.position = clip_pos;
+    out.position.xy += HeadProjectionOffset(vs_depth, vtx_pos);
     out.position.xy += vs_depth.jitter * clip_pos.w; // Temporal jitter, see VSDepthData
     // The exact W-buffer depth of the vertex (z / w * scale + offset) * w, interpolated with
     // perspective correction for the conservative depth of the fragment shader.
@@ -2725,6 +2741,7 @@ vertex VSOutput {}(uint vid [[vertex_id]], constant VSUniforms& vs [[buffer({})]
         }
     }
     out.position = clip_pos;
+    out.position.xy += HeadProjectionOffset(vs_depth, vtx_pos);
     out.position.xy += vs_depth.jitter * clip_pos.w; // Temporal jitter, see VSDepthData
     // The exact W-buffer depth of the vertex (z / w * scale + offset) * w, interpolated with
     // perspective correction for the conservative depth of the fragment shader.

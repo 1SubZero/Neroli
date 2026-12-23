@@ -261,7 +261,8 @@ typedef NS_ENUM(NSInteger, AZCompressStatus) {
 
 /// Experimental depth-dependent head-tracked presentation. x and y are normalized screen shifts.
 + (void)setHeadTracking:(BOOL)enabled x:(float)x y:(float)y gain:(float)gain
-              debugDepth:(BOOL)debugDepth NS_SWIFT_NAME(setHeadTracking(_:x:y:gain:debugDepth:));
+              debugDepth:(BOOL)debugDepth geometry:(BOOL)geometry convergence:(float)convergence
+    NS_SWIFT_NAME(setHeadTracking(_:x:y:gain:debugDepth:geometry:convergence:));
 + (NSInteger)headTrackingStatus;
 
 /// Fractions (see AZConfiguration.customLayoutLandscape) of the layout used when none was set,
