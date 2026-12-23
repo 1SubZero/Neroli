@@ -1642,7 +1642,10 @@ bool RendererMetal::DrawHeadWarp(id<MTLRenderCommandEncoder> encoder, u32 screen
         {c0[0], c0[1], c1[0]-c0[0], c1[1]-c0[1]},
         {c2[0]-c0[0], c2[1]-c0[1], d0[0], d0[1]},
         {d1[0]-d0[0], d1[1]-d0[1], d2[0]-d0[0], d2[1]-d0[1]},
-        {head.x, head.y, head.gain, 0.0f},
+        // Bound the maximum disparity, not just the incoming pose. With a centered
+        // convergence plane, the extreme displacement is half of these values.
+        {std::clamp(head.x * 0.60f, -0.040f, 0.040f),
+         std::clamp(head.y * 0.45f, -0.024f, 0.024f), head.gain, 0.0f},
         {screen.depth_reversed ? 1.0f : 0.0f, head.debug_depth ? 1.0f : 0.0f, 0, 0},
     };
     const PresentUniforms uniforms{.o_resolution = o_resolution};
@@ -5347,7 +5350,7 @@ void SetHeadTracking(bool enabled, float x, float y, float gain, bool debug_dept
         gain = 4.0f;
     }
     g_head = {enabled, debug_depth, std::clamp(x, -0.075f, 0.075f),
-              std::clamp(y, -0.075f, 0.075f), std::clamp(gain, 0.25f, 24.0f),
+              std::clamp(y, -0.075f, 0.075f), std::clamp(gain, 0.25f, 12.0f),
               CACurrentMediaTime()};
     g_head_enabled.store(enabled, std::memory_order_release);
     if (!enabled) {

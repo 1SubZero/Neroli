@@ -12,7 +12,7 @@ final class HeadTracking: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var enabled = false
     @Published private(set) var status = "Off"
     @Published private(set) var position = SIMD2<Float>(repeating: 0)
-    @Published var strength: Double = 1.0 { didSet { publishPose() } }
+    @Published var strength: Double = 0.75 { didSet { publishPose() } }
     @Published var gain: Double = 4.0 { didSet { publishPose() } }
     @Published var smoothing: Double = 0.65
     @Published var invertX = false { didSet { publishPose() } }
@@ -193,10 +193,12 @@ struct HeadTrackingSettings: View {
                     Button("Calibrate center") { tracking.calibrate() }
                 }
                 Section("Depth and motion") {
+                    Text("Stable reprojection: limited parallax, depth-edge checks, no edge bending. Hidden surfaces and HUD can still show artifacts.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     Text("Strength: \(tracking.strength, specifier: "%.2f")")
                     Slider(value: $tracking.strength, in: 0...2, step: 0.05)
                     Text("Depth gain: \(tracking.gain, specifier: "%.2f")")
-                    Slider(value: $tracking.gain, in: 0.25...24, step: 0.25)
+                    Slider(value: $tracking.gain, in: 0.25...12, step: 0.25)
                     Text("Smoothing: \(tracking.smoothing, specifier: "%.2f")")
                     Slider(value: $tracking.smoothing, in: 0...0.9, step: 0.05)
                     Toggle("Invert horizontal motion", isOn: $tracking.invertX)
@@ -206,13 +208,13 @@ struct HeadTrackingSettings: View {
                 Section("Compatibility") {
                     Text("Use stereo Off, MetalFX upscaling Off, frame generation Off, temporal AA/jitter Off, motion view Off and no custom post shader. Resume the game to see the effect. Some games do not expose usable depth; the normal picture is shown instead. HUD in the top picture may warp. Games using the front camera may conflict.")
                     Button("Restore defaults") {
-                        tracking.strength = 1; tracking.gain = 4; tracking.smoothing = 0.65
+                        tracking.strength = 0.75; tracking.gain = 4; tracking.smoothing = 0.65
                         tracking.invertX = false; tracking.invertY = false; tracking.debugDepth = false
                         tracking.calibrate()
                     }
                 }
             }
-            .navigationTitle("TrueDepth 3D Lab")
+            .navigationTitle("TrueDepth 3D Lab · V0.2")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
     }

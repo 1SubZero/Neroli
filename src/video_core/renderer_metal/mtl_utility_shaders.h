@@ -647,33 +647,85 @@ constexpr std::string_view HEAD_WARP = R"(
 struct HeadWarpUniforms {
     float4 rect, color0x, colory_depth0, depthxy, params, flags;
 };
+// Use a smooth monotonic curve instead of clipping large parts of the depth range.
 float head_near(texture2d<float> depth, float2 p, constant HeadWarpUniforms& u) {
     constexpr sampler point_sampler(filter::nearest, address::clamp_to_edge);
+    p = saturate(p);
     float2 uv = u.colory_depth0.zw + u.depthxy.xy * p.x + u.depthxy.zw * p.y;
     float d = depth.sample(point_sampler, uv).r;
-    float near_value = u.flags.x > 0.5f ? d : (1.0f - d);
-    return saturate(near_value * u.params.z);
+    if (!isfinite(d)) { return 0.5f; }
+    float n = saturate(u.flags.x > 0.5f ? d : (1.0f - d));
+    float gain = clamp(u.params.z, 0.25f, 12.0f);
+    return (gain * n) / (1.0f + (gain - 1.0f) * n);
+}
+float2 head_color_uv(float2 p, constant HeadWarpUniforms& u) {
+    p = saturate(p);
+    return u.color0x.xy + u.color0x.zw * p.x + u.colory_depth0.xy * p.y;
+}
+bool head_inside(float2 p) {
+    return all(p >= float2(0.0f)) && all(p <= float2(1.0f));
 }
 fragment float4 head_warp_fs(PresentVOut in [[stage_in]], texture2d<float> picture [[texture(0)]],
                              texture2d<float> depth [[texture(1)]], sampler s [[sampler(0)]],
                              constant HeadWarpUniforms& u [[buffer(2)]]) {
     float2 p = saturate((in.position.xy - u.rect.xy) / u.rect.zw);
+    float n0 = head_near(depth, p, u);
     if (u.flags.y > 0.5f) {
-        float d = head_near(depth, p, u);
-        return float4(d, d, d, 1.0f);
+        return float4(n0, n0, n0, 1.0f);
     }
-    // Inverse image-space reprojection, not a new game-camera render. Taper at the screen edge
-    // so sampling stays within the game's picture. Two estimates reduce the warp mismatch.
-    float2 edge = min(p, 1.0f - p);
-    float taper = smoothstep(0.0f, 0.075f, min(edge.x, edge.y));
-    float2 shift = u.params.xy * taper;
-    float n = head_near(depth, p, u);
-    float2 q = saturate(p + shift * n);
-    float n2 = head_near(depth, q, u);
-    // At a depth discontinuity limit the displacement rather than inventing hidden geometry.
-    q = saturate(p + shift * mix(n, n2, 0.5f));
-    float2 uv = u.color0x.xy + u.color0x.zw * q.x + u.colory_depth0.xy * q.y;
-    return float4(picture.sample(s, uv).rgb, 1.0f);
+    // A constant screen-space motion vector, with a fixed zero-parallax plane.
+    // Do NOT taper across the border: that bends straight edges of the scene.
+    float2 shift = u.params.xy;
+    float2 a = p - shift * 0.5f;
+    float2 b = p + shift * 0.5f;
+    float na = head_near(depth, a, u);
+    float nb = head_near(depth, b, u);
+    float2 q = p + shift * (n0 - 0.5f);
+    float nq = head_near(depth, q, u);
+    float lo = min(min(na, nb), min(n0, nq));
+    float hi = max(max(na, nb), max(n0, nq));
+    if (hi - lo < 0.025f) {
+        // Smooth surface: a refined inverse lookup is enough.
+        q = p + shift * (nq - 0.5f);
+        return float4(picture.sample(s, head_color_uv(q, u)).rgb, 1.0f);
+    }
+
+    // Depth edge: find a source point that actually projects to this pixel.
+    // Prefer the nearest consistent surface, as a depth test would. Never average
+    // the foreground and background depth values (the V0.1 rubber-sheet artifact).
+    float2 dims = float2(float(depth.get_width()), float(depth.get_height()));
+    float2 tex_shift = (u.depthxy.xy * shift.x + u.depthxy.zw * shift.y) * dims;
+    float tolerance = clamp(0.8f / max(length(tex_shift), 1.0f), 0.015f, 0.10f);
+    float best_near = -1.0f;
+    float best_error = 1.0f;
+    float2 best_q = p;
+    float fallback_score = 3.0f;
+    float2 fallback_q = saturate(q);
+    for (int i = 0; i < 10; ++i) {
+        // Include the original pixel as a probe, then cover the disparity interval.
+        float2 probe = i == 0 ? p : p + shift * (float(i - 1) / 8.0f - 0.5f);
+        if (!head_inside(probe)) { continue; }
+        float n = head_near(depth, probe, u);
+        float2 candidate = p + shift * (n - 0.5f);
+        // Hole fallback uses a nearby background sample, not an averaged layer.
+        float score = n + 0.35f * abs(head_near(depth, candidate, u) - n);
+        if (score < fallback_score) {
+            fallback_score = score;
+            fallback_q = probe;
+        }
+        if (!head_inside(candidate)) { continue; }
+        float actual = head_near(depth, candidate, u);
+        float error = abs(actual - n);
+        if (error <= tolerance &&
+            (actual > best_near + 0.005f ||
+             (abs(actual - best_near) <= 0.005f && error < best_error))) {
+            best_near = actual;
+            best_error = error;
+            best_q = candidate;
+        }
+    }
+    q = best_near >= 0.0f ? best_q : fallback_q;
+    return float4(picture.sample(s, head_color_uv(q, u)).rgb, 1.0f);
 }
 )";
 
