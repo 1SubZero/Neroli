@@ -85,12 +85,86 @@ jobs:
       - name: Compile shaders (iOS, MSL 2.4)
         run: ./.ci/ios-validate-msl.sh msl_out
 
+  dependencies:
+    # Prepare pinned source dependencies on Linux, independently of scarce macOS runners.
+    if: ${{ github.ref_name == 'truedepth-v01' && (github.event_name != 'workflow_dispatch' || inputs.symbolicate_run_id == '') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 105
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        timeout-minutes: 5
+        with:
+          submodules: false
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Compute dependency cache key
+        id: deps-key
+        run: |
+          key=$( { git ls-tree HEAD externals .gitmodules; git ls-tree HEAD:dist compatibility_list; } | sha256sum | cut -d' ' -f1 )
+          echo "key=neroli-source-deps-v4-$key" >> "$GITHUB_OUTPUT"
+      - name: Restore dependency archive cache
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/neroli-deps.tar.gz
+          key: ${{ steps.deps-key.outputs.key }}
+      - name: Download and validate pinned dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 80
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1"
+          GIT_HTTP_LOW_SPEED_TIME: "90"
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          git submodule sync --recursive
+          complete=0
+          for attempt in 1 2 3; do
+            echo "Dependency attempt $attempt of 3"
+            if [ "$attempt" -lt 3 ]; then
+              limit=20m
+              args=(--depth 1)
+            else
+              limit=30m
+              args=(--no-recommend-shallow)
+            fi
+            if timeout --kill-after=15s "$limit" git submodule update --init --recursive --jobs 4 "${args[@]}"; then
+              complete=1
+              break
+            else
+              echo "::warning::Dependency attempt $attempt exited with code $?"
+            fi
+            sleep 5
+          done
+          git submodule status --recursive | tee "$RUNNER_TEMP/submodule-status.txt"
+          if [ "$complete" != 1 ] || grep -qE '^[-+U]' "$RUNNER_TEMP/submodule-status.txt"; then
+            echo '::error::Pinned dependency download incomplete; see submodule status above.'
+            exit 1
+          fi
+      - name: Package dependency tree
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 15
+        run: |
+          # Keep submodule Git metadata, symlinks and executable bits. Never include root .git/config.
+          tar -czf "$RUNNER_TEMP/neroli-deps.tar.gz" .git/modules externals dist/compatibility_list
+          ls -lh "$RUNNER_TEMP/neroli-deps.tar.gz"
+      - name: Upload dependency archive
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 15
+        with:
+          name: neroli-source-dependencies
+          path: ${{ runner.temp }}/neroli-deps.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
   ios:
     # Intel can cross-compile the arm64 iOS target; this is a capacity workaround, not a guarantee.
     runs-on: ${{ github.ref_name == 'truedepth-v01' && 'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 180
-    needs: msl-validation
-    if: ${{ always() && !cancelled() && (needs.msl-validation.result == 'success' || (github.ref_name == 'truedepth-v01' && needs.msl-validation.result == 'skipped')) && (github.event_name != 'workflow_dispatch' || inputs.symbolicate_run_id == '') }}
+    needs: [msl-validation, dependencies]
+    if: ${{ always() && !cancelled() && (needs.msl-validation.result == 'success' || (github.ref_name == 'truedepth-v01' && needs.msl-validation.result == 'skipped')) && (github.ref_name != 'truedepth-v01' || needs.dependencies.result == 'success') && (github.event_name != 'workflow_dispatch' || inputs.symbolicate_run_id == '') }}
     permissions:
       contents: write # to attach the IPA to the release of a tag
     env:
@@ -101,7 +175,26 @@ jobs:
         with:
           submodules: false
           fetch-depth: 0
-      - name: Download dependencies
+      - name: Download prepared dependency archive
+        if: github.ref_name == 'truedepth-v01'
+        uses: actions/download-artifact@v4
+        timeout-minutes: 20
+        with:
+          name: neroli-source-dependencies
+          path: ${{ runner.temp }}/neroli-deps
+      - name: Restore and verify pinned dependencies
+        if: github.ref_name == 'truedepth-v01'
+        timeout-minutes: 15
+        run: |
+          tar -xzf "$RUNNER_TEMP/neroli-deps/neroli-deps.tar.gz"
+          git submodule init
+          git submodule status --recursive | tee "$RUNNER_TEMP/submodule-status.txt"
+          if grep -qE '^[-+U]' "$RUNNER_TEMP/submodule-status.txt"; then
+            echo '::error::Dependency archive does not match pinned submodule commits.'
+            exit 1
+          fi
+      - name: Download dependencies (other branches)
+        if: github.ref_name != 'truedepth-v01'
         timeout-minutes: 30
         env:
           GIT_HTTP_LOW_SPEED_LIMIT: "1"
