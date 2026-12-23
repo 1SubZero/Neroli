@@ -1,6 +1,117 @@
+name: ios
 
-    
-  
+on:
+  push:
+    branches: [ "*" ]
+    tags: [ "*" ]
+  pull_request:
+    branches: [ master ]
+  workflow_dispatch:
+    inputs:
+      symbolicate_run_id:
+        description: "Only symbolicate a crash: ID of the ios run that built the crashing IPA"
+        required: false
+        type: string
+        default: ""
+      symbolicate_offsets:
+        description: "Space separated imageOffset values (decimal) of the Neroli crash frames"
+        required: false
+        type: string
+        default: ""
+
+# macOS runners are scarce, only build the latest push of each branch.
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  symbolicate:
+    # Maps crash report offsets to functions using the IPA of an earlier run, without building.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.symbolicate_run_id != '' }}
+    runs-on: macos-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ios-unsigned-ipa
+          run-id: ${{ inputs.symbolicate_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ipa
+      - name: Symbolicate
+        env:
+          OFFSETS: ${{ inputs.symbolicate_offsets }}
+        run: |
+          cd ipa
+          unzip -q Neroli-unsigned.ipa
+          BIN=Payload/Neroli.app/Neroli
+          echo "Binary UUID:"
+          dwarfdump --uuid "$BIN"
+          TEXT_VMADDR=$(otool -l "$BIN" | awk '/segname __TEXT$/{found=1} found && /vmaddr/{print $2; exit}')
+          echo "__TEXT vmaddr: $TEXT_VMADDR"
+          for offset in $OFFSETS; do
+            address=$(printf "0x%x" $((TEXT_VMADDR + offset)))
+            echo "$offset -> $(atos -o "$BIN" -arch arm64 -l "$TEXT_VMADDR" "$address")"
+          done
+
+  msl-validation:
+    # Compiles every Metal shader the renderer can generate with Apple's offline compiler.
+    # The isolated TrueDepth smoke-test branch uses one runner instead of two. The full
+    # upstream validation remains enabled on every other branch.
+    if: ${{ github.ref_name != 'truedepth-v01' && (github.event_name != 'workflow_dispatch' || inputs.symbolicate_run_id == '') }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: false
+      - name: Fetch headers needed by the shader generator
+        run: git submodule update --init --depth 1 externals/fmt externals/boost externals/xxHash externals/nihstro
+      - name: Build MSL corpus generator
+        run: |
+          clang++ -std=c++20 -O1 -Isrc -Iexternals/fmt/include -Iexternals/boost -Iexternals/xxHash -Iexternals/nihstro/include \
+            -Wno-unknown-warning-option -Wno-invalid-specialization \
+            -DFMT_HEADER_ONLY -DXXH_INLINE_ALL \
+            src/video_core/renderer_metal/tests/msl_corpus.cpp \
+            src/video_core/renderer_metal/tests/log_stub.cpp \
+            src/video_core/shader/generator/msl_shader_gen.cpp \
+            src/video_core/shader/generator/msl_shader_decompiler.cpp \
+            src/video_core/shader/generator/shader_gen.cpp \
+            src/video_core/pica/shader_setup.cpp \
+            src/video_core/shader/generator/pica_fs_config.cpp \
+            -o msl_corpus
+      - name: Generate shaders
+        run: ./msl_corpus msl_out 512 2>/dev/null
+      - name: Compile shaders (iOS, MSL 2.4)
+        run: ./.ci/ios-validate-msl.sh msl_out
+
+  ios:
+    # Intel can cross-compile the arm64 iOS target; this is a capacity workaround, not a guarantee.
+    runs-on: ${{ github.ref_name == 'truedepth-v01' && 'macos-26-intel' || 'macos-latest' }}
+    timeout-minutes: 180
+    needs: msl-validation
+    if: ${{ always() && !cancelled() && (needs.msl-validation.result == 'success' || (github.ref_name == 'truedepth-v01' && needs.msl-validation.result == 'skipped')) && (github.event_name != 'workflow_dispatch' || inputs.symbolicate_run_id == '') }}
+    permissions:
+      contents: write # to attach the IPA to the release of a tag
+    env:
+      BUILD_DIR: build/ios
+    steps:
+      - uses: actions/checkout@v6
+        timeout-minutes: 5
+        with:
+          submodules: false
+          fetch-depth: 0
+      - name: Download dependencies
+        timeout-minutes: 30
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1"
+          GIT_HTTP_LOW_SPEED_TIME: "90"
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          git submodule sync --recursive
+          for attempt in 1 2 3; do
+            echo "Dependency download attempt $attempt of 3"
+            if [ "$attempt" -lt 3 ]; then
               if git submodule update --init --recursive --depth 1 --jobs 6 --progress; then
                 exit 0
               fi
@@ -56,4 +167,3 @@
             gh release create "$TAG" --draft --title "Neroli $TAG" --notes "Release notes to follow."
           fi
           gh release upload "$TAG" "artifacts/Neroli-$TAG.ipa" --clobber
-
